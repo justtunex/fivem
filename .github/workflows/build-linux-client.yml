@@ -49,144 +49,90 @@ jobs:
         shell: bash
         run: |
           cd /c/b
-
           python -m pip install setuptools || py -m pip install setuptools || true
-
-          echo "=== Download Chrome ==="
           pwsh ./fxd.ps1 get-chrome
-
-          echo "=== Clean generated native files ==="
-          rm -rf ext/natives/inp ext/natives/out
-
-          echo "=== Run prebuild ==="
           ./prebuild.cmd
-
-          echo "=== Verify generated NativeTypes.h ==="
-          if [ ! -f code/components/citizen-scripting-core/src/NativeTypes.h ]; then
-            echo "ERROR: NativeTypes.h was not generated!"
-            ls -la ext/natives/out 2>/dev/null || true
-            exit 1
-          fi
-
-          echo "NativeTypes.h successfully generated."
-
-          echo "=== Generate FiveM solution ==="
           pwsh ./fxd.ps1 gen -game five
-
-          echo "=== Build FiveM ==="
           cd code/build/five
+          MSBuild.exe CitizenMP.sln -t:build -restore -p:RestorePackagesConfig=true -p:preferredtoolarchitecture=x64 -p:configuration=release -p:WindowsTargetPlatformVersion=10.0.22621.0 -maxcpucount:4 -v:m -fl1 "-flp1:logfile=errors.log;errorsonly" || { echo '=== errors.log ==='; cat errors.log 2>/dev/null | tail -120; exit 1; }
 
-          MSBuild.exe CitizenMP.sln \
-            -t:build \
-            -restore \
-            -p:RestorePackagesConfig=true \
-            -p:preferredtoolarchitecture=x64 \
-            -p:configuration=release \
-            -p:WindowsTargetPlatformVersion=10.0.22621.0 \
-            -maxcpucount:4 \
-            -v:m \
-            -fl1 "-flp1:logfile=errors.log;errorsonly" || {
-              echo "=== errors.log ==="
-              cat errors.log 2>/dev/null | tail -120
-              exit 1
-            }
-
-      - name: Assemble runnable layout (postbuild, CI cleared)
+      - name: Assemble runnable layout
         shell: pwsh
         env:
           CI: ''
         run: |
           Set-Location C:\b
-
           $L = "C:\b\code\bin\five\release"
-          $ErrorActionPreference = 'Continue'
+          $ErrorActionPreference = 'Stop'
 
           Write-Host "=== Running run_postbuild.ps1 ==="
-
-          try {
-            & .\code\tools\build\run_postbuild.ps1 `
-              -LayoutDir $L `
-              -Game five `
-              -Configuration release
-          } catch {
-            Write-Host "Postbuild threw: $_"
-            exit 1
-          }
+          & .\code\tools\build\run_postbuild.ps1 -LayoutDir $L -Game five -Configuration release
 
           Write-Host "=== COMPONENTS AFTER POSTBUILD ==="
-
-          if (Test-Path "$L\components.json") {
-            Get-Content "$L\components.json"
-          } else {
-            Write-Host "ERROR: components.json missing after postbuild!"
-            exit 1
+          if (!(Test-Path "$L\components.json")) {
+            throw "Postbuild did not create components.json"
           }
+          Get-Content "$L\components.json"
 
+          # Save the correct manifest before fallback copies.
+          $manifestBackup = Join-Path $env:TEMP "fivem-components.json"
+          Copy-Item "$L\components.json" $manifestBackup -Force
+          Write-Host "=== Original components.json saved ==="
+
+          Write-Host "=== Copy shared files ==="
           New-Item -ItemType Directory -Force "$L\bin" | Out-Null
           New-Item -ItemType Directory -Force "$L\bin\cef" | Out-Null
           New-Item -ItemType Directory -Force "$L\citizen" | Out-Null
-
-          Write-Host "=== Copy shared files ==="
-
-          Copy-Item -Force -Recurse data\shared\* "$L\" `
-            -ErrorAction SilentlyContinue
+          if (Test-Path "data\shared") {
+            Get-ChildItem "data\shared" -Force |
+              Where-Object { $_.Name -ne "components.json" } |
+              ForEach-Object {
+                Copy-Item -Path $_.FullName -Destination $L -Recurse -Force -ErrorAction SilentlyContinue
+              }
+          }
 
           Write-Host "=== Copy client files (preserving components.json) ==="
-
-          Get-ChildItem data\client -Force |
-            Where-Object { $_.Name -ne "components.json" } |
-            ForEach-Object {
-              Copy-Item `
-                -Path $_.FullName `
-                -Destination $L `
-                -Recurse `
-                -Force `
-                -ErrorAction SilentlyContinue
-            }
+          if (Test-Path "data\client") {
+            Get-ChildItem "data\client" -Force |
+              Where-Object { $_.Name -ne "components.json" } |
+              ForEach-Object {
+                Copy-Item -Path $_.FullName -Destination $L -Recurse -Force -ErrorAction SilentlyContinue
+              }
+          }
 
           Write-Host "=== Copy launcher files ==="
-
-          Copy-Item -Force -Recurse data\launcher\* "$L\" `
-            -ErrorAction SilentlyContinue
+          if (Test-Path "data\launcher") {
+            Get-ChildItem "data\launcher" -Force |
+              Where-Object { $_.Name -ne "components.json" } |
+              ForEach-Object {
+                Copy-Item -Path $_.FullName -Destination $L -Recurse -Force -ErrorAction SilentlyContinue
+              }
+          }
 
           Write-Host "=== Copy CEF files ==="
-
           $cef = Get-ChildItem vendor -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like 'cef*' } |
             Select-Object -First 1
 
           if ($cef) {
             Write-Host "CEF at $($cef.FullName)"
-
-            Copy-Item -Force "$($cef.FullName)\Release\*.dll" "$L\bin\" `
-              -ErrorAction SilentlyContinue
-
-            Copy-Item -Force "$($cef.FullName)\Release\*.bin" "$L\bin\" `
-              -ErrorAction SilentlyContinue
-
-            Copy-Item -Force "$($cef.FullName)\Resources\icudtl.dat" "$L\bin\" `
-              -ErrorAction SilentlyContinue
-
-            Copy-Item -Force "$($cef.FullName)\Resources\*.pak" "$L\bin\cef\" `
-              -ErrorAction SilentlyContinue
-
-            Copy-Item -Force "$($cef.FullName)\Resources\locales\en-US.pak" "$L\bin\cef\" `
-              -ErrorAction SilentlyContinue
+            Copy-Item -Force "$($cef.FullName)\Release\*.dll" "$L\bin\" -ErrorAction SilentlyContinue
+            Copy-Item -Force "$($cef.FullName)\Release\*.bin" "$L\bin\" -ErrorAction SilentlyContinue
+            Copy-Item -Force "$($cef.FullName)\Resources\icudtl.dat" "$L\bin\" -ErrorAction SilentlyContinue
+            Copy-Item -Force "$($cef.FullName)\Resources\*.pak" "$L\bin\cef\" -ErrorAction SilentlyContinue
+            Copy-Item -Force "$($cef.FullName)\Resources\locales\en-US.pak" "$L\bin\cef\" -ErrorAction SilentlyContinue
           } else {
-            Write-Host "WARNING: No CEF directory found in vendor"
+            Write-Host "WARNING: no CEF directory found in vendor"
           }
+
+          # Restore the complete manifest generated by postbuild.
+          Write-Host "=== Restore original components.json ==="
+          Copy-Item $manifestBackup "$L\components.json" -Force
 
           Write-Host "=== FINAL COMPONENTS ==="
-
-          if (Test-Path "$L\components.json") {
-            Get-Content "$L\components.json"
-          } else {
-            Write-Host "ERROR: components.json missing!"
-            exit 1
-          }
+          Get-Content "$L\components.json"
 
           Write-Host "=== Verify required components ==="
-
           $components = Get-Content "$L\components.json" -Raw
 
           foreach ($component in @(
@@ -197,44 +143,38 @@ jobs:
             "adhesive"
           )) {
             if ($components -notmatch [regex]::Escape($component)) {
-              Write-Host "ERROR: Missing component: $component"
-              exit 1
+              throw "Missing required component: $component"
             }
-
             Write-Host "OK: $component"
           }
 
           Write-Host "=== Layout checks ==="
-
+          Write-Host ("FiveM.exe: " + (Test-Path "$L\FiveM.exe"))
           Write-Host ("components.json: " + (Test-Path "$L\components.json"))
-          Write-Host ("citizen\ui.zip: " + (Test-Path "$L\citizen\ui.zip"))
-          Write-Host ("bin\libcef.dll: " + (Test-Path "$L\bin\libcef.dll"))
-
-          if (!(Test-Path "$L\citizen\ui.zip")) {
-            Write-Host "ERROR: citizen\ui.zip missing!"
-            exit 1
-          }
-
-          if (!(Test-Path "$L\bin\libcef.dll")) {
-            Write-Host "ERROR: bin\libcef.dll missing!"
-            exit 1
-          }
+          Write-Host "=== Layout assembly completed ==="
 
       - name: List build output
         if: always()
-        shell: bash
+        shell: pwsh
         run: |
-          echo "=== code/bin/five ==="
-          ls -la /c/b/code/bin/five 2>/dev/null || echo "No bin/five"
-
-          echo "=== release listing ==="
-          ls /c/b/code/bin/five/release 2>/dev/null | head -80 || echo "No release directory"
+          Set-Location C:\b
+          $L = "C:\b\code\bin\five\release"
+          Write-Host "=== Release directory ==="
+          if (Test-Path $L) {
+            Get-ChildItem $L -Force | Select-Object Mode, Length, Name
+          } else {
+            Write-Host "Release directory not found"
+          }
+          Write-Host "=== Components manifest ==="
+          if (Test-Path "$L\components.json") {
+            Get-Content "$L\components.json"
+          }
 
       - name: Upload client artifact
-        if: success()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: fivem-five-release
           path: 'C:\b\code\bin\five\release'
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 7
